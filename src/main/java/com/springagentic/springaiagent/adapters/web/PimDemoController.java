@@ -1,6 +1,6 @@
 package com.springagentic.springaiagent.adapters.web;
 
-import com.springagentic.springaiagent.adapters.tools.PimCatalogToolExecutor;
+import com.springagentic.springaiagent.adapters.pim.PimPublishedSkuClient;
 import com.springagentic.springaiagent.core.spi.LlmProvider;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -26,11 +26,11 @@ public class PimDemoController {
             """;
 
     private final LlmProvider llm;
-    private final PimCatalogToolExecutor lookup;
+    private final PimPublishedSkuClient pim;
 
-    public PimDemoController(LlmProvider llm, PimCatalogToolExecutor lookup) {
+    public PimDemoController(LlmProvider llm, PimPublishedSkuClient pim) {
         this.llm = llm;
-        this.lookup = lookup;
+        this.pim = pim;
     }
 
     @PostMapping("/chat")
@@ -48,14 +48,14 @@ public class PimDemoController {
             return new Response(runId, "INVALID_INPUT", "Vui lòng ghi rõ một SKU trong câu hỏi.");
         }
 
-        var result = lookup.lookup(sku);
+        var result = pim.lookup(sku);
         String answer = switch (result.status()) {
-            case "PUBLISHED" -> formatPublished(result);
-            case "NOT_FOUND" -> "Không tìm thấy SKU " + sku + ".";
-            case "NOT_PUBLISHED" -> "SKU " + sku + " chưa có thông tin đã publish có thể hiển thị.";
-            default -> "Tạm thời không thể xác minh dữ liệu PIM cho SKU " + sku + ".";
+            case PUBLISHED -> formatPublished(result);
+            case NOT_FOUND -> "Không tìm thấy SKU " + sku + ".";
+            case NOT_PUBLISHED -> "SKU " + sku + " chưa có thông tin đã publish có thể hiển thị.";
+            case INVALID_INPUT, UNAVAILABLE -> "Tạm thời không thể xác minh dữ liệu PIM cho SKU " + sku + ".";
         };
-        return new Response(runId, result.status(), answer);
+        return new Response(runId, result.status().name(), answer);
     }
 
     private static String stripSkuLabel(String question, String value) {
@@ -78,7 +78,7 @@ public class PimDemoController {
                         .matcher(question).find();
     }
 
-    private static String formatPublished(PimCatalogToolExecutor.LookupResult result) {
+    private static String formatPublished(PimPublishedSkuClient.LookupResult result) {
         String name = result.name() == null ? "Chưa có tên đã publish." : result.name();
         String description = result.description() == null ? "Chưa có mô tả đã publish." : result.description();
         String category = result.breadcrumb() == null ? "Chưa xác minh được danh mục."

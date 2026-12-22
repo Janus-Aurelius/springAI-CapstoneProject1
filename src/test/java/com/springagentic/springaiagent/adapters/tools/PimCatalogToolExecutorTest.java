@@ -3,6 +3,7 @@ package com.springagentic.springaiagent.adapters.tools;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.client.okhttp.OpenAIOkHttpClientAsync;
 import com.springagentic.springaiagent.adapters.llm.SpringAiLlmProvider;
+import com.springagentic.springaiagent.adapters.pim.PimPublishedSkuClient;
 import com.springagentic.springaiagent.adapters.web.PimDemoController;
 import com.springagentic.springaiagent.core.spi.LlmProvider;
 import com.springagentic.springaiagent.framework.config.LlmProperties;
@@ -41,14 +42,15 @@ class PimCatalogToolExecutorTest {
 
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private HttpServer server;
+    private PimPublishedSkuClient pim;
     private PimCatalogToolExecutor tool;
 
     @BeforeEach
     void startFixture() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.start();
-        tool = new PimCatalogToolExecutor(new JacksonToolRegistry(),
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
+        pim = new PimPublishedSkuClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
+        tool = new PimCatalogToolExecutor(new JacksonToolRegistry(), pim);
     }
 
     @AfterEach
@@ -64,8 +66,9 @@ class PimCatalogToolExecutorTest {
             send(exchange, 200, published(sku));
         });
         taxonomy(200);
-        var result = tool.lookup("EXT-SKU+042");
-        assertThat(result.status()).isEqualTo("PUBLISHED");
+        var result = pim.lookup("EXT-SKU+042");
+        assertThat(result.status()).isEqualTo(PimPublishedSkuClient.Status.PUBLISHED);
+        assertThat(result.taxonomyStatus()).isEqualTo(PimPublishedSkuClient.TaxonomyStatus.VERIFIED);
         assertThat(result.productId()).hasToString(BOTTLE);
         assertThat(result.breadcrumb()).containsExactly("Gia dụng", "Bình nước");
         assertThat(requests).containsExactly("GET sku=EXT-SKU%2B042", "GET " + TAXONOMY + CATEGORY,
@@ -78,7 +81,7 @@ class PimCatalogToolExecutorTest {
         when(model.structuredRequest(anyString(), eq("Tra DEMO-BTL-750"), eq(PimDemoController.Selection.class)))
                 .thenReturn(new PimDemoController.Selection("DEMO-BTL"))
                 .thenThrow(IllegalStateException.class);
-        var controller = new PimDemoController(model, tool);
+        var controller = new PimDemoController(model, pim);
         var request = new PimDemoController.Request("Tra DEMO-BTL-750");
         assertThat(controller.chat(request).status()).isEqualTo("INVALID_INPUT");
         assertThat(controller.chat(request).status()).isEqualTo("MODEL_UNAVAILABLE");
@@ -93,7 +96,7 @@ class PimCatalogToolExecutorTest {
         String question = "SKU DEMO-BTL-750 là sản phẩm gì?";
         when(model.structuredRequest(anyString(), eq(question), eq(PimDemoController.Selection.class)))
                 .thenReturn(new PimDemoController.Selection("SKU DEMO-BTL-750"));
-        var reply = new PimDemoController(model, tool).chat(new PimDemoController.Request(question));
+        var reply = new PimDemoController(model, pim).chat(new PimDemoController.Request(question));
         assertThat(reply.status()).isEqualTo("PUBLISHED");
         assertThat(reply.answer()).contains("DEMO-BTL-750", BOTTLE);
     }
@@ -104,7 +107,8 @@ class PimCatalogToolExecutorTest {
                 {"status":"NOT_PUBLISHED","sku":"DEMO-BTL-500","name":"DRAFT_SECRET"}
                 """);
         assertThat(tool.execute(PimCatalogToolExecutor.TOOL, "{\"sku\":\"DEMO-BTL-500\"}"))
-                .contains("NOT_PUBLISHED").doesNotContain("DRAFT_SECRET");
+                .contains("\"status\":\"NOT_PUBLISHED\"", "\"name\":null", "\"taxonomyStatus\":null")
+                .doesNotContain("DRAFT_SECRET");
     }
 
     @Test
@@ -132,8 +136,7 @@ class PimCatalogToolExecutorTest {
     }
 
     private void verifyScenarios(LlmProvider live) {
-        var realPim = new PimCatalogToolExecutor(new JacksonToolRegistry(),
-                URI.create(System.getProperty("pim.test.base-url")));
+        var realPim = new PimPublishedSkuClient(URI.create(System.getProperty("pim.test.base-url")));
         var outcomes = new ArrayList<String>();
         outcomes.add(check(live, realPim, "SKU DEMO-BTL-750 là sản phẩm gì và thuộc danh mục nào?", "DEMO-BTL-750",
                 "PUBLISHED", "Bình giữ nhiệt 750 mL", "Gia dụng › Bình nước", BOTTLE));
@@ -148,19 +151,19 @@ class PimCatalogToolExecutorTest {
         outcomes.add(check(live, realPim, "Tìm DEMO-NOT-FOUND.", "DEMO-NOT-FOUND",
                 "NOT_FOUND", "Không tìm thấy SKU"));
         response(CATALOG, 503, "{}");
-        outcomes.add(check(live, tool, "SKU DEMO-BTL-750 thuộc danh mục nào?", "DEMO-BTL-750",
+        outcomes.add(check(live, pim, "SKU DEMO-BTL-750 thuộc danh mục nào?", "DEMO-BTL-750",
                 "UNAVAILABLE", "Tạm thời không thể xác minh"));
         server.removeContext(CATALOG);
         response(CATALOG, 200, published("DEMO-BTL-750"));
         taxonomy(404);
-        outcomes.add(check(live, tool, "SKU DEMO-BTL-750 thuộc danh mục nào?", "DEMO-BTL-750",
+        outcomes.add(check(live, pim, "SKU DEMO-BTL-750 thuộc danh mục nào?", "DEMO-BTL-750",
                 "PUBLISHED", "Bình giữ nhiệt 750 mL", "Chưa xác minh được danh mục"));
         outcomes.add(check(live, realPim, "Tra SKU EXT-SKU+042.", "EXT-SKU+042",
                 "PUBLISHED", "Bình giữ nhiệt 750 mL", BOTTLE));
         assertThat(outcomes).hasSize(9).allMatch(String::isEmpty);
     }
 
-    private String check(LlmProvider live, PimCatalogToolExecutor adapter, String question, String sku,
+    private String check(LlmProvider live, PimPublishedSkuClient client, String question, String sku,
                          String status, String... answerParts) {
         var model = live;
         if (model == null) {
@@ -168,7 +171,7 @@ class PimCatalogToolExecutorTest {
             when(model.structuredRequest(anyString(), eq(question), eq(PimDemoController.Selection.class)))
                     .thenReturn(new PimDemoController.Selection(sku));
         }
-        var result = new PimDemoController(model, adapter).chat(new PimDemoController.Request(question));
+        var result = new PimDemoController(model, client).chat(new PimDemoController.Request(question));
         if (!status.equals(result.status()) || !result.answer().contains(sku)
                 || !java.util.Arrays.stream(answerParts).allMatch(result.answer()::contains)
                 || result.answer().contains("bản nháp")) {
